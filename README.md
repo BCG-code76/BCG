@@ -38,7 +38,7 @@ Table I compares 2,039 generated images with 2,113 real IC images for FID and CM
 
 ## Using the code
 
-> **Checkpoint compatibility.** The [BCG backbone](src/cyclegan_turbo.py) and [scheduler and VAE helpers](src/model.py) are included. Inference detects the PCE architecture from the checkpoint. The original public `model.pkl` uses a legacy single-token encoder. To evaluate the 19-token method described in the paper, use a checkpoint trained with the current PCE.
+> **Pretrained checkpoint.** [Download `model.pkl` from Hugging Face](https://huggingface.co/BCG-anonymous/BCG/resolve/main/model.pkl) (1.20 GB, step 6,001). It uses the 19-token PCE described in the paper.
 
 ### Environment
 
@@ -54,7 +54,7 @@ Alternatively, in a Python 3.10 virtual environment, install the dependencies wi
 
 ### Inference on a WLE frame
 
-Use a trusted BCG checkpoint with the matching PCE weights under `sd_hist_encoder`. See the [checkpoint notes](src/ckpts/README.md) for the weight location. Place the file at `src/ckpts/model.pkl` or adjust the path below.
+Save the checkpoint as `src/ckpts/model.pkl` or adjust `--model_path` below. See the [checkpoint guide](src/ckpts/README.md) for the download command and SHA-256 checksum.
 
 ```bash
 python src/inference.py \
