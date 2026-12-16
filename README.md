@@ -38,7 +38,7 @@ Table I compares 2,039 generated images with 2,113 real IC images for FID and CM
 
 ## Using the code
 
-> **Release status.** The entry points import a BCG-compatible `cyclegan_turbo` module, and training also imports `model`. These modules are absent from this snapshot. The commands below document the expected interface and require those modules on the Python path. The backbone must accept the image-derived `condition` argument.
+> **Checkpoint compatibility.** The [BCG backbone](src/cyclegan_turbo.py) and [scheduler and VAE helpers](src/model.py) are included. Inference detects the PCE architecture from the checkpoint. The original public `model.pkl` uses a legacy single-token encoder. To evaluate the 19-token method described in the paper, use a checkpoint trained with the current PCE.
 
 ### Environment
 
