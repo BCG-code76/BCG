@@ -1,12 +1,57 @@
 import os
 import argparse
-import re
+import warnings
 from PIL import Image
 import torch
 from torchvision import transforms
 from cyclegan_turbo import CycleGAN_Turbo
 from my_utils.training_utils import build_transform
-from my_utils.condition_encoder import HistogramLikeEncoder  
+from my_utils.condition_encoder import HistogramLikeEncoder
+
+
+class LegacyPrior(torch.nn.Module):
+    """Single-token PCE used by the original public checkpoint."""
+
+    def __init__(self):
+        super().__init__()
+        nn = torch.nn
+        current = HistogramLikeEncoder(output_dim=1024)
+        self.spatial_encoder = current.spatial_encoder
+        self.color_encoder = nn.Module()
+        self.color_encoder.soft_hist = nn.Module()
+        self.color_encoder.soft_hist.register_buffer("bin_centers", torch.linspace(0, 1, 32))
+        self.color_encoder.color_mlp = current.color_encoder.color_mlp
+        self.color_encoder.fusion = nn.Sequential(
+            nn.Linear(166, 256), nn.LayerNorm(256), nn.GELU()
+        )
+        self.fc_layers = nn.Sequential(
+            nn.Linear(2304, 1024), nn.GELU(), nn.Dropout(0.3),
+            nn.Linear(1024, 1024), nn.LayerNorm(1024),
+        )
+
+    def forward(self, x):
+        rgb = (x + 1) / 2
+        centers = self.color_encoder.soft_hist.bin_centers
+        delta = rgb.flatten(2).unsqueeze(-1) - centers
+        # This version normalizes after summing pixels, with sigma = 0.01.
+        hist = torch.exp(-delta.square() / (2 * 0.01**2)).sum(2)
+        hist = hist / (hist.sum(-1, keepdim=True) + 1e-6)
+        var, mean = torch.var_mean(rgb, dim=(2, 3))
+        learned = self.color_encoder.color_mlp(rgb).flatten(1)
+        stats = torch.cat([hist.flatten(1), mean, (var + 1e-6).sqrt(), learned], dim=1)
+        color = self.color_encoder.fusion(stats)
+        spatial = self.spatial_encoder(x).flatten(1)
+        return self.fc_layers(torch.cat([spatial, color], dim=1)).unsqueeze(1)
+
+
+def load_prior(weights):
+    if "fc_layers.0.weight" in weights:
+        warnings.warn("Legacy single-token PCE checkpoint. Paper results use the 19-token PCE.")
+        encoder = LegacyPrior()
+    else:
+        encoder = HistogramLikeEncoder(output_dim=1024)
+    encoder.load_state_dict(weights, strict=True)
+    return encoder.eval()
 
 
 if __name__ == "__main__":
@@ -21,31 +66,18 @@ if __name__ == "__main__":
     parser.add_argument('--use_fp16', action='store_true', help='Use Float16 precision for faster inference')
     args = parser.parse_args()
 
-    # only one of model_name and model_path should be provided
-    if (args.model_name is None) == (args.model_path is None):
-        raise ValueError('Either model_name or model_path should be provided')
-
-    if args.model_path is not None and args.prompt is None:
-        raise ValueError('prompt is required when loading a custom model_path.')
-
-    if args.model_name is not None:
-        assert args.prompt is None, 'prompt is not required when loading a pretrained model.'
-        assert args.direction is None, 'direction is not required when loading a pretrained model.'
-
-    # initialize the model
-    model = CycleGAN_Turbo(pretrained_name=args.model_name, pretrained_path=args.model_path)
-    model.eval()
-    model.unet.enable_xformers_memory_efficient_attention()
+    if args.model_name or not args.model_path or not args.prompt or args.direction not in ("a2b", "b2a"):
+        parser.error("Use --model_path, --prompt and --direction a2b or b2a for BCG.")
+    ckpt = torch.load(args.model_path, map_location="cpu", weights_only=True)
+    hist_encoder = load_prior(ckpt["sd_hist_encoder"]).cuda()
+    model = CycleGAN_Turbo(checkpoint=ckpt)
+    del ckpt
+    try:
+        model.unet.enable_xformers_memory_efficient_attention()
+    except (ImportError, ModuleNotFoundError, NotImplementedError):
+        warnings.warn("xFormers unavailable. Using the default attention backend.")
     if args.use_fp16:
         model.half()
-
-    hist_encoder = HistogramLikeEncoder(output_dim=1024).cuda()
-    if args.model_path is not None:
-        ckpt = torch.load(args.model_path, map_location="cuda")
-        load_res = hist_encoder.load_state_dict(ckpt["sd_hist_encoder"], strict=True)
-
-    if args.use_fp16:
-        hist_encoder.half()
 
     T_val = build_transform(args.image_prep)
 
@@ -55,10 +87,10 @@ if __name__ == "__main__":
         input_img = T_val(input_image)
         x_t = transforms.ToTensor()(input_img)
         x_t = transforms.Normalize([0.5], [0.5])(x_t).unsqueeze(0).cuda()
-        if args.use_fp16:
-            x_t = x_t.half()
-
+        # Retain FP32 histogram accumulation even during half-precision denoising.
         condition = hist_encoder(x_t)
+        if args.use_fp16:
+            x_t, condition = x_t.half(), condition.half()
 
         output = model(x_t, direction=args.direction, caption=args.prompt, condition=condition)
 

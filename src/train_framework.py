@@ -354,9 +354,8 @@ def main(args):
                     #             gc.collect()
                     #             torch.cuda.empty_cache()
 
-                    if global_step % args.checkpointing_steps == 1:
-                        if global_step > 3000:
-                            outf = os.path.join(args.output_dir, "checkpoints", f"model_{global_step}.pkl")
+                    if global_step % args.checkpointing_steps == 0 or global_step == args.max_train_steps:
+                        checkpoint_path = os.path.join(args.output_dir, "checkpoints", f"model_{global_step}.pkl")
                         sd = {}
                         sd["l_target_modules_encoder"] = l_modules_unet_encoder
                         sd["l_target_modules_decoder"] = l_modules_unet_decoder
@@ -370,7 +369,7 @@ def main(args):
                         sd["sd_vae_enc"] = eval_vae_enc.state_dict()
                         sd["sd_vae_dec"] = eval_vae_dec.state_dict()
                         sd["sd_hist_encoder"] = accelerator.unwrap_model(hist_encoder).state_dict()
-                        torch.save(sd, outf)
+                        torch.save(sd, checkpoint_path)
                         gc.collect()
                         torch.cuda.empty_cache()
 
@@ -452,7 +451,7 @@ def main(args):
             progress_bar.set_postfix(**logs)
             accelerator.log(logs, step=global_step)
             if global_step >= args.max_train_steps:
-                break
+                return
 
 
 if __name__ == "__main__":
